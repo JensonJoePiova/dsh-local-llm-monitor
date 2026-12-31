@@ -1,5 +1,5 @@
 /**
- * DSH 插件：调参实验记录器（Tuning Recorder）v2
+ * DSH 插件：dsh-local-llm-monitor v0.3.2
  *
  * 监听 agent/pre-step 与 agent/request-finish：
  * - pre-step 时同步取配置指纹快照（实验分界的起点）并采样显存基线；
@@ -12,7 +12,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { execFile } from 'node:child_process'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -88,7 +88,8 @@ async function queryVram(): Promise<VramInfo | null> {
               mib: parseInt(line.slice(idx + 1).trim(), 10),
             }
           })
-          .filter((p) => !Number.isNaN(p.mib))
+          .filter((p) => Number.isInteger(p.mib) && p.mib >= 0 && p.name.length > 0)
+          .map((p) => ({ name: p.name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100), mib: p.mib }))
   return {
     gpu_index: nums[0],
     used_mib: nums[1],
@@ -307,7 +308,7 @@ function maybeWriteReport() {
       }))
     const data = JSON.stringify(records).replace(/</g, '\\u003c')
     const html = buildReportHtml(data)
-    const tmp = REPORT_FILE + '.tmp'
+    const tmp = REPORT_FILE + '.' + process.pid + '.tmp'
     writeFileSync(tmp, html, 'utf-8')
     renameSync(tmp, REPORT_FILE)
   } catch (err) {
@@ -315,18 +316,28 @@ function maybeWriteReport() {
   }
 }
 
-const stepSnapshots = new Map<string, { snapshot: ConfigSnapshot | null; vram: VramInfo | null }>()
+const stepSnapshots = new Map<string, { snapshot: ConfigSnapshot | null; vram: VramInfo | null; at: number }>()
+setInterval(() => {
+  const cutoff = Date.now() - 30 * 60_000
+  for (const [k, v] of stepSnapshots) {
+    if (v.at < cutoff) { stepSnapshots.delete(k); samplerRelease() }
+  }
+}, 60_000).unref?.()<string, { snapshot: ConfigSnapshot | null; vram: VramInfo | null }>()
 
 export function apply(ctx: Context) {
-  mkdirSync(DATA_DIR, { recursive: true })
-  console.log('[local-llm-monitor] 已启用（v0.3.1）')
+  mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
+  if (lstatSync(DATA_DIR).isSymbolicLink()) {
+    console.log('[local-llm-monitor] 数据目录是符号链接，拒绝启用')
+    return
+  }
+  console.log('[local-llm-monitor] 已启用（v0.3.2）')
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const snapshot = llamaConfigSnapshot()
     samplerAcquire()
     const key = `${payload.turn}/${payload.step}`
     // 显存基线异步采样，不阻塞步骤；采样时刻随记录保存以便对齐审计
-    stepSnapshots.set(key, { snapshot, vram: null })
+    stepSnapshots.set(key, { snapshot, vram: null, at: Date.now() })
     void queryVram().then((vram) => {
       const entry = stepSnapshots.get(key)
       if (entry && entry.snapshot === snapshot) entry.vram = vram // finish 已删除则忽略迟到结果
