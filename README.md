@@ -84,3 +84,9 @@ dsh plugin --profile web add github:JensonJoePiova/dsh-local-llm-monitor
 - Windows 为主（Llama 应用 + NVIDIA 显卡）；无 NVIDIA 时显存字段为 null，其余记录正常。
 
 This project authorizes DSH Plugin (https://dsh-plugin.org/) to list this repository and display its plugin information.
+
+## 可视化报表
+
+插件自动生成 `~/.dsh-local-llm-monitor/report.html`（每 30 秒节流刷新），
+浏览器打开即可看：显存余量曲线（512 MiB 警戒线）、端到端吞吐曲线、
+按配置指纹分组对比表（改参数前后快慢一目了然）。纯本地文件，不上传。
