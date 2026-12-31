@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-llm-monitor",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "DSH plugin that records per-request usage, duration, GPU VRAM sampling and llama.cpp config fingerprint for local-model tuning experiments.",
   "type": "module",
   "main": "src/tuning-recorder.ts",
