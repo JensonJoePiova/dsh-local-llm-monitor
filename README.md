@@ -13,7 +13,7 @@
 dsh plugin --profile web add github:JensonJoePiova/dsh-local-llm-monitor
 ```
 
-启用后终端出现 `[local-llm-monitor] 已启用（v0.3.2）` 即成功。
+启用后终端出现 `[local-llm-monitor] 已启用（v0.3.3）` 即成功。
 之后正常用 DSH 聊天即可，每轮自动记录；改完 llama.cpp 参数重启模型后，
 配置变化会被自动标记。
 
