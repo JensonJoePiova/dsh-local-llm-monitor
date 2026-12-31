@@ -12,7 +12,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { execFile } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -42,11 +42,18 @@ interface VramInfo {
   processes: { name: string; mib: number }[] | null // null = 查询失败，区别于空名单
 }
 
+const NVIDIA_SMI =
+  process.platform === 'win32' && process.env.SystemRoot
+    ? join(process.env.SystemRoot, 'System32', 'nvidia-smi.exe')
+    : 'nvidia-smi'
 function execNvidia(args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile('nvidia-smi', args, { timeout: 2000 }, (err, stdout) => {
-      resolve(err ? null : stdout)
-    })
+    execFile(
+      NVIDIA_SMI,
+      args,
+      { timeout: 2000, maxBuffer: 1024 * 1024, windowsHide: true },
+      (err, stdout) => resolve(err ? null : stdout),
+    )
   })
 }
 
@@ -101,13 +108,16 @@ interface ConfigSnapshot {
 /** 只读文件算指纹，不保留 content；记录来源路径以便分辨跟踪的是哪个文件。 */
 function llamaConfigSnapshot(): ConfigSnapshot | null {
   const candidates = [join(homedir(), '.llama', 'models.user.ini')]
-  if (process.env.LOCALAPPDATA) {
-    candidates.push(join(process.env.LOCALAPPDATA, 'Llama', 'models.user.ini'))
+  const lad = process.env.LOCALAPPDATA
+  if (lad && /^[A-Za-z]:\\/.test(lad)) {
+    candidates.push(join(lad, 'Llama', 'models.user.ini'))
   }
   for (const path of candidates) {
     try {
       if (existsSync(path)) {
-        const content = readFileSync(path, 'utf-8')
+        const st = statSync(path)
+        if (!st.isFile() || st.size > 1024 * 1024) continue
+        const content = readFileSync(path)
         return {
           path,
           fingerprint:
@@ -185,6 +195,7 @@ function samplerAcquire() {
   if (samplerTimer === null) {
     void sampleFreeOnce()
     samplerTimer = setInterval(() => void sampleFreeOnce(), SAMPLE_INTERVAL_MS)
+    samplerTimer.unref?.()
   }
 }
 
@@ -211,24 +222,17 @@ function minFreeInWindow(start: number, end: number) {
 // ---- 本地 HTML 报表 ----
 // 节流生成 ~/.dsh-local-llm-monitor/report.html：显存余量曲线、端到端吞吐、
 // 按配置指纹分组对比。纯内嵌数据与 canvas，无外部依赖，不上传。
-const REPORT_FILE = join(DATA_DIR, 'report.html')
-let lastReportAt = 0
-function maybeWriteReport() {
-  const now = Date.now()
-  if (now - lastReportAt < 30_000) return
-  lastReportAt = now
-  try {
-    const lines = readFileSync(LOG_FILE, 'utf-8').trim().split('\n').filter(Boolean).slice(-500)
-    const records = lines.map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
-    const data = JSON.stringify(records).replace(/</g, '\\u003c')
-    const html = `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>dsh-local-llm-monitor 报表</title>
+function buildReportHtml(data: string): string {
+  return `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>dsh-local-llm-monitor 报表</title>
 <style>body{background:#050807;color:#c8ffd8;font-family:ui-monospace,Consolas,monospace;margin:24px}h1{color:#00ff88;font-size:20px}h2{color:#00e5ff;font-size:15px;margin-top:28px}canvas{width:100%;height:220px;background:#0a120d;border:1px solid #1d3a28}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #1d3a28;padding:4px 10px;text-align:right}th{color:#00e5ff}.warn{color:#ffb300}</style></head><body>
 <h1>> dsh-local-llm-monitor</h1><p id="meta"></p>
 <h2>## 显存余量 (MiB，窗口最小 free)</h2><canvas id="vram"></canvas>
 <h2>## 端到端吞吐 (tok/s，含 prefill)</h2><canvas id="tps"></canvas>
-<h2>## 按配置指纹分组</h2><div id="groups"></div>
+<h2>## 按配置指纹 + 模型分组（ambiguous 轮次单独列出）</h2><div id="groups"></div>
 <script>
-const R = ${'${data}'};
+const R = ${data};
 document.getElementById('meta').textContent = '记录 ' + R.length + ' 条 · 生成于 ' + new Date().toLocaleString();
 function line(id, pts, color, warnBelow) {
   const c = document.getElementById(id), x = c.getContext('2d');
@@ -244,21 +248,68 @@ function line(id, pts, color, warnBelow) {
   x.stroke();
   x.fillStyle = '#5a7a63'; x.font = '24px monospace'; x.fillText('max ' + Math.round(Math.max(...vals)), 20, 34);
 }
-line('vram', R.map(r => r.vram_window_min_free?.min_free_mib ?? r.vram_after?.free_mib ?? null), '#00ff88', 512);
+line('vram', R.map(r => r.vram_min_free), '#00ff88', 512);
 line('tps', R.map(r => r.end_to_end_output_tok_s), '#00e5ff', null);
 const G = {};
-for (const r of R) { const k = r.config_fingerprint ?? '(无配置)'; (G[k] ??= []).push(r); }
-let t = '<table><tr><th>配置指纹</th><th>轮次</th><th>平均 tok/s</th><th>平均耗时 s</th><th>最小显存余量 MiB</th><th>显存风险轮次</th></tr>';
+for (const r of R) {
+  const k = (r.config_ambiguous ? '(ambiguous) ' : '') + (r.config_fingerprint ?? '(无配置)') + ' · ' + (r.model ?? '(未知模型)');
+  (G[k] ??= []).push(r);
+}
+const table = document.createElement('table');
+const head = document.createElement('tr');
+for (const h of ['配置指纹 · 模型','轮次','平均 tok/s','平均耗时 s','最小显存余量 MiB','显存风险轮次']) {
+  const th = document.createElement('th'); th.textContent = h; head.appendChild(th);
+}
+table.appendChild(head);
+const avg = a => a.length ? (a.reduce((s, v) => s + v, 0) / a.length).toFixed(1) : '-';
 for (const [k, rs] of Object.entries(G)) {
   const tps = rs.map(r => r.end_to_end_output_tok_s).filter(v => v != null);
   const dur = rs.map(r => r.duration_ms).filter(v => v != null);
-  const free = rs.map(r => r.vram_window_min_free?.min_free_mib ?? r.vram_after?.free_mib).filter(v => v != null);
-  const avg = a => a.length ? (a.reduce((s, v) => s + v, 0) / a.length).toFixed(1) : '-';
-  t += '<tr><td>' + k + '</td><td>' + rs.length + '</td><td>' + avg(tps) + '</td><td>' + (dur.length ? (avg(dur)/1000).toFixed(1) : '-') + '</td><td class="' + (free.length && Math.min(...free) < 512 ? 'warn' : '') + '">' + (free.length ? Math.min(...free) : '-') + '</td><td>' + rs.filter(r => r.vram_risk).length + '</td></tr>';
+  const free = rs.map(r => r.vram_min_free).filter(v => v != null);
+  const tr = document.createElement('tr');
+  const cells = [k, String(rs.length), avg(tps), dur.length ? (avg(dur)/1000).toFixed(1) : '-', free.length ? String(Math.min(...free)) : '-', String(rs.filter(r => r.vram_risk).length)];
+  cells.forEach((v, i) => {
+    const td = document.createElement('td'); td.textContent = v;
+    if (i === 4 && free.length && Math.min(...free) < 512) td.className = 'warn';
+    tr.appendChild(td);
+  });
+  table.appendChild(tr);
 }
-document.getElementById('groups').innerHTML = t + '</table>';
-</` + `script></body></html>`
-    writeFileSync(REPORT_FILE, html, 'utf-8')
+document.getElementById('groups').appendChild(table);
+<\/script></body></html>`
+}
+
+const REPORT_FILE = join(DATA_DIR, 'report.html')
+let lastReportAt = 0
+function maybeWriteReport() {
+  const now = Date.now()
+  if (now - lastReportAt < 30_000) return
+  lastReportAt = now
+  try {
+    const size = statSync(LOG_FILE).size
+    const tail = Math.min(size, 2 * 1024 * 1024)
+    const buf = Buffer.alloc(tail)
+    const fd = openSync(LOG_FILE, 'r')
+    readSync(fd, buf, 0, tail, size - tail)
+    closeSync(fd)
+    const lines = buf.toString('utf-8').split('\n').filter(Boolean).slice(-500)
+    const records = lines
+      .map((l) => { try { return JSON.parse(l) } catch { return null } })
+      .filter(Boolean)
+      .map((r: any) => ({
+        duration_ms: r.duration_ms ?? null,
+        end_to_end_output_tok_s: r.end_to_end_output_tok_s ?? null,
+        vram_min_free: r.vram_window_min_free?.min_free_mib ?? r.vram_after?.free_mib ?? null,
+        vram_risk: !!r.vram_risk,
+        config_fingerprint: typeof r.config_fingerprint === 'string' ? r.config_fingerprint : null,
+        config_ambiguous: !!r.config_ambiguous,
+        model: typeof r.model === 'string' ? r.model.slice(0, 100) : null,
+      }))
+    const data = JSON.stringify(records).replace(/</g, '\\u003c')
+    const html = buildReportHtml(data)
+    const tmp = REPORT_FILE + '.tmp'
+    writeFileSync(tmp, html, 'utf-8')
+    renameSync(tmp, REPORT_FILE)
   } catch (err) {
     console.log('[local-llm-monitor] 报表生成失败（不影响记录）:', err)
   }
@@ -268,7 +319,7 @@ const stepSnapshots = new Map<string, { snapshot: ConfigSnapshot | null; vram: V
 
 export function apply(ctx: Context) {
   mkdirSync(DATA_DIR, { recursive: true })
-  console.log('[local-llm-monitor] 已启用（v2）')
+  console.log('[local-llm-monitor] 已启用（v0.3.1）')
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const snapshot = llamaConfigSnapshot()
@@ -285,12 +336,17 @@ export function apply(ctx: Context) {
 
   ctx.on('agent/request-finish', async (payload, next) => {
     // 入口同步拷贝白名单原始值，避免 next() 后读到下游改动
+    const clean = (v: unknown) =>
+      typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200) : null
     const copied = {
       turn: payload.turn,
       step: payload.step,
-      provider: payload.config.provider,
-      model: payload.config.model,
-      maxTokens: payload.config.maxTokens ?? null,
+      provider: clean(payload.config?.provider),
+      model: clean(payload.config?.model),
+      maxTokens:
+        typeof payload.config?.maxTokens === 'number' && Number.isFinite(payload.config.maxTokens)
+          ? payload.config.maxTokens
+          : null,
       reasonKind: sanitizeReason(payload.reason),
       usage: sanitizeUsage(payload.usage),
       startTime: payload.startTime,
