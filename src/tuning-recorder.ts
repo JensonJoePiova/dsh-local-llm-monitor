@@ -6,7 +6,7 @@
  * - request-finish 时入口同步拷贝白名单原始值，先 next() 放行，
  *   记录经有界串行队列异步落盘，绝不拖慢请求完成路径。
  *
- * 记录追加到 ~/.dsh-tuning-recorder/records.jsonl，不注册工具，零 token 开销。
+ * 记录追加到 ~/.dsh-local-llm-monitor/records.jsonl，不注册工具，零 token 开销。
  * 指标口径：duration 为端到端耗时（含排队/prefill），不命名为 decode 速度；
  * 缓存命中率在 usage 字段语义确认前只记录原始计数，不计算比率。
  */
@@ -17,10 +17,10 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
-export const name = 'tuning-recorder'
+export const name = 'local-llm-monitor'
 
 const SCHEMA_VERSION = 2
-const DATA_DIR = join(homedir(), '.dsh-tuning-recorder')
+const DATA_DIR = join(homedir(), '.dsh-local-llm-monitor')
 const LOG_FILE = join(DATA_DIR, 'records.jsonl')
 const VRAM_WARN_FREE_MIB = 512 // 瓶颈是几百 MiB 量级，阈值与之匹配
 const QUEUE_MAX = 100
@@ -115,7 +115,7 @@ function llamaConfigSnapshot(): ConfigSnapshot | null {
         }
       }
     } catch (err) {
-      console.log(`[tuning-recorder] 读取配置失败 ${path}:`, err)
+      console.log(`[local-llm-monitor] 读取配置失败 ${path}:`, err)
     }
   }
   return null
@@ -211,7 +211,7 @@ const stepSnapshots = new Map<string, { snapshot: ConfigSnapshot | null; vram: V
 
 export function apply(ctx: Context) {
   mkdirSync(DATA_DIR, { recursive: true })
-  console.log('[tuning-recorder] 已启用（v2）')
+  console.log('[local-llm-monitor] 已启用（v2）')
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const snapshot = llamaConfigSnapshot()
@@ -291,13 +291,13 @@ export function apply(ctx: Context) {
         appendFileSync(LOG_FILE, JSON.stringify(record) + '\n', 'utf-8')
         // append 成功后才更新指纹，写失败不丢分界点
         if (postFp !== null && !ambiguous) lastFingerprint = postFp
-        if (configChanged) console.log('[tuning-recorder] 配置变化，实验分界点已记录')
-        if (ambiguous) console.log('[tuning-recorder] 步骤内配置变化，该轮标记 ambiguous')
+        if (configChanged) console.log('[local-llm-monitor] 配置变化，实验分界点已记录')
+        if (ambiguous) console.log('[local-llm-monitor] 步骤内配置变化，该轮标记 ambiguous')
         if (record.vram_risk) {
-          console.log(`[tuning-recorder] 显存风险：余量仅 ${vramAfter?.free_mib} MiB`)
+          console.log(`[local-llm-monitor] 显存风险：余量仅 ${vramAfter?.free_mib} MiB`)
         }
       } catch (err) {
-        console.log('[tuning-recorder] 记录失败（不影响请求）:', err)
+        console.log('[local-llm-monitor] 记录失败（不影响请求）:', err)
       } finally {
         samplerRelease() // 配对释放，异常也不泄漏计数
       }
