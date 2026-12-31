@@ -1,5 +1,5 @@
 /**
- * DSH 插件：dsh-local-llm-monitor v0.3.2
+ * DSH 插件：dsh-local-llm-monitor v0.3.3
  *
  * 监听 agent/pre-step 与 agent/request-finish：
  * - pre-step 时同步取配置指纹快照（实验分界的起点）并采样显存基线；
@@ -322,7 +322,7 @@ setInterval(() => {
   for (const [k, v] of stepSnapshots) {
     if (v.at < cutoff) { stepSnapshots.delete(k); samplerRelease() }
   }
-}, 60_000).unref?.()<string, { snapshot: ConfigSnapshot | null; vram: VramInfo | null }>()
+}, 60_000).unref?.()
 
 export function apply(ctx: Context) {
   mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
@@ -330,7 +330,7 @@ export function apply(ctx: Context) {
     console.log('[local-llm-monitor] 数据目录是符号链接，拒绝启用')
     return
   }
-  console.log('[local-llm-monitor] 已启用（v0.3.2）')
+  console.log('[local-llm-monitor] 已启用（v0.3.3）')
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const snapshot = llamaConfigSnapshot()
