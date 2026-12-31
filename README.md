@@ -1,33 +1,21 @@
-# DSH 调参实验记录器插件
+# dsh-local-llm-monitor
 
 监听 `agent/request-finish`，每次模型请求结束后自动记录调用配置、token 用量、
-缓存命中率、耗时、显存占用与余量，并对 Llama 应用的每模型覆盖配置
+耗时、显存占用与余量，并对 Llama 应用的每模型覆盖配置
 （`%USERPROFILE%\.llama\models.user.ini`）做指纹快照——配置一变就标记实验分界点。
 不注册工具，零 token 开销；只观察，不改变请求行为。
 
 记录文件：`~/.dsh-local-llm-monitor/records.jsonl`（一行一条 JSON）。
 
-## 启用方式
+## 安装与启用
 
-DSH 目前是开发者预览版，插件从官方仓库 checkout 挂载。在你的 DSH 目录下：
+```sh
+dsh plugin --profile web add github:JensonJoePiova/dsh-local-llm-monitor
+```
 
-1. 把本插件的 `src/tuning-recorder.ts` 放到 DSH 仓库的 `scratch-plugin/src/` 下。
-2. 创建 `scratch-plugin/cordis.yml`（路径换成你机器上的绝对路径）：
-
-   ```yaml
-   - insert:
-       - id: tuning-recorder
-         name: '/absolute/path/to/deepseek-harness/scratch-plugin/src/tuning-recorder.ts'
-   ```
-
-3. 启动时带上 patch：
-
-   ```sh
-   pnpm dsh web --patch ./scratch-plugin/cordis.yml
-   ```
-
-4. 终端出现 `[tuning-recorder] 已启用` 即成功。之后正常用 DSH 聊天即可，
-   每轮自动记录；改完 llama.cpp 参数重启模型后，配置变化会被自动标记。
+启用后终端出现 `[local-llm-monitor] 已启用（v0.3.1）` 即成功。
+之后正常用 DSH 聊天即可，每轮自动记录；改完 llama.cpp 参数重启模型后，
+配置变化会被自动标记。
 
 ## 看记录
 
@@ -36,9 +24,9 @@ DSH 目前是开发者预览版，插件从官方仓库 checkout 挂载。在你
 
 ## 说明
 
-- `approx_decode_tok_s` 是总耗时粗估（含预填充），只适合同配置纵向对比；
-  精确 TTFT 需要监听流式分片，后续版本再加。
-- 显存余量低于 1024 MiB 时终端会打印显存风险提示。
+- `end_to_end_output_tok_s` 是端到端吞吐（含排队与预填充），非 decode 速度；
+  分层比较时使用，精确 TTFT 后续版本再加。
+- 显存余量低于 512 MiB 时终端会打印显存风险提示。
 - 事件签名依据 deepseek-ai/deepseek-harness 官方仓库
   `docs/subsystems/core.zh.md`（2027-01-01 核对）；DSH 处于开发者预览阶段，
   升级 DSH 后若插件失效，把报错发给 Muse 修。
@@ -64,12 +52,6 @@ DSH 目前是开发者预览版，插件从官方仓库 checkout 挂载。在你
 定位「带明确限制的实验日志」。裁决：2 秒采样粒度接受为已知限制；
 扰动标注未扣除先封版，精确 tok/s 结论前补开/关实测；
 封版后迭代顺序：N2 Map 清理 + R4 dropped 累计 → R2 实验标记 → R6。
-
-## 安装
-
-```sh
-dsh plugin --profile web add github:JensonJoePiova/dsh-local-llm-monitor
-```
 
 ## 权限与隐私
 
