@@ -1,0 +1,20 @@
+{
+  "name": "dsh-tuning-recorder",
+  "version": "0.2.1",
+  "description": "DSH plugin that records per-request usage, duration, GPU VRAM sampling and llama.cpp config fingerprint for local-model tuning experiments.",
+  "type": "module",
+  "main": "src/tuning-recorder.ts",
+  "license": "MIT",
+  "keywords": ["dsh-plugin", "deepseek-harness", "llama.cpp", "vram", "tuning"],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
