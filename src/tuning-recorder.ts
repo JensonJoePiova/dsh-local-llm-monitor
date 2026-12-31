@@ -12,7 +12,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { execFile } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -207,6 +207,63 @@ function minFreeInWindow(start: number, end: number) {
 }
 
 // pre-step 快照：turn/step → {指纹, 路径, 显存基线}
+
+// ---- 本地 HTML 报表 ----
+// 节流生成 ~/.dsh-local-llm-monitor/report.html：显存余量曲线、端到端吞吐、
+// 按配置指纹分组对比。纯内嵌数据与 canvas，无外部依赖，不上传。
+const REPORT_FILE = join(DATA_DIR, 'report.html')
+let lastReportAt = 0
+function maybeWriteReport() {
+  const now = Date.now()
+  if (now - lastReportAt < 30_000) return
+  lastReportAt = now
+  try {
+    const lines = readFileSync(LOG_FILE, 'utf-8').trim().split('\n').filter(Boolean).slice(-500)
+    const records = lines.map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
+    const data = JSON.stringify(records).replace(/</g, '\\u003c')
+    const html = `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>dsh-local-llm-monitor 报表</title>
+<style>body{background:#050807;color:#c8ffd8;font-family:ui-monospace,Consolas,monospace;margin:24px}h1{color:#00ff88;font-size:20px}h2{color:#00e5ff;font-size:15px;margin-top:28px}canvas{width:100%;height:220px;background:#0a120d;border:1px solid #1d3a28}table{border-collapse:collapse;font-size:13px}td,th{border:1px solid #1d3a28;padding:4px 10px;text-align:right}th{color:#00e5ff}.warn{color:#ffb300}</style></head><body>
+<h1>> dsh-local-llm-monitor</h1><p id="meta"></p>
+<h2>## 显存余量 (MiB，窗口最小 free)</h2><canvas id="vram"></canvas>
+<h2>## 端到端吞吐 (tok/s，含 prefill)</h2><canvas id="tps"></canvas>
+<h2>## 按配置指纹分组</h2><div id="groups"></div>
+<script>
+const R = ${'${data}'};
+document.getElementById('meta').textContent = '记录 ' + R.length + ' 条 · 生成于 ' + new Date().toLocaleString();
+function line(id, pts, color, warnBelow) {
+  const c = document.getElementById(id), x = c.getContext('2d');
+  c.width = c.clientWidth * 2; c.height = 440;
+  const vals = pts.filter(v => v != null);
+  if (!vals.length) { x.fillStyle = '#5a7a63'; x.font = '28px monospace'; x.fillText('暂无数据', 20, 60); return; }
+  const max = Math.max(...vals) * 1.1, min = Math.min(0, ...vals);
+  const px = i => 20 + i * (c.width - 40) / Math.max(1, pts.length - 1);
+  const py = v => c.height - 30 - (v - min) / (max - min) * (c.height - 60);
+  if (warnBelow != null) { x.strokeStyle = '#ffb300'; x.setLineDash([6,6]); x.beginPath(); x.moveTo(0, py(warnBelow)); x.lineTo(c.width, py(warnBelow)); x.stroke(); x.setLineDash([]); }
+  x.strokeStyle = color; x.lineWidth = 2.5; x.beginPath(); let started = false;
+  pts.forEach((v, i) => { if (v == null) { started = false; return; } const X = px(i), Y = py(v); started ? x.lineTo(X, Y) : x.moveTo(X, Y); started = true; });
+  x.stroke();
+  x.fillStyle = '#5a7a63'; x.font = '24px monospace'; x.fillText('max ' + Math.round(Math.max(...vals)), 20, 34);
+}
+line('vram', R.map(r => r.vram_window_min_free?.min_free_mib ?? r.vram_after?.free_mib ?? null), '#00ff88', 512);
+line('tps', R.map(r => r.end_to_end_output_tok_s), '#00e5ff', null);
+const G = {};
+for (const r of R) { const k = r.config_fingerprint ?? '(无配置)'; (G[k] ??= []).push(r); }
+let t = '<table><tr><th>配置指纹</th><th>轮次</th><th>平均 tok/s</th><th>平均耗时 s</th><th>最小显存余量 MiB</th><th>显存风险轮次</th></tr>';
+for (const [k, rs] of Object.entries(G)) {
+  const tps = rs.map(r => r.end_to_end_output_tok_s).filter(v => v != null);
+  const dur = rs.map(r => r.duration_ms).filter(v => v != null);
+  const free = rs.map(r => r.vram_window_min_free?.min_free_mib ?? r.vram_after?.free_mib).filter(v => v != null);
+  const avg = a => a.length ? (a.reduce((s, v) => s + v, 0) / a.length).toFixed(1) : '-';
+  t += '<tr><td>' + k + '</td><td>' + rs.length + '</td><td>' + avg(tps) + '</td><td>' + (dur.length ? (avg(dur)/1000).toFixed(1) : '-') + '</td><td class="' + (free.length && Math.min(...free) < 512 ? 'warn' : '') + '">' + (free.length ? Math.min(...free) : '-') + '</td><td>' + rs.filter(r => r.vram_risk).length + '</td></tr>';
+}
+document.getElementById('groups').innerHTML = t + '</table>';
+</` + `script></body></html>`
+    writeFileSync(REPORT_FILE, html, 'utf-8')
+  } catch (err) {
+    console.log('[local-llm-monitor] 报表生成失败（不影响记录）:', err)
+  }
+}
+
 const stepSnapshots = new Map<string, { snapshot: ConfigSnapshot | null; vram: VramInfo | null }>()
 
 export function apply(ctx: Context) {
@@ -289,6 +346,7 @@ export function apply(ctx: Context) {
           dropped_records: dropped,
         }
         appendFileSync(LOG_FILE, JSON.stringify(record) + '\n', 'utf-8')
+        maybeWriteReport()
         // append 成功后才更新指纹，写失败不丢分界点
         if (postFp !== null && !ambiguous) lastFingerprint = postFp
         if (configChanged) console.log('[local-llm-monitor] 配置变化，实验分界点已记录')
