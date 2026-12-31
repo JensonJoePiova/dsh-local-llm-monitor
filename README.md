@@ -5,7 +5,7 @@
 （`%USERPROFILE%\.llama\models.user.ini`）做指纹快照——配置一变就标记实验分界点。
 不注册工具，零 token 开销；只观察，不改变请求行为。
 
-记录文件：`~/.dsh-tuning-recorder/records.jsonl`（一行一条 JSON）。
+记录文件：`~/.dsh-local-llm-monitor/records.jsonl`（一行一条 JSON）。
 
 ## 启用方式
 
@@ -31,7 +31,7 @@ DSH 目前是开发者预览版，插件从官方仓库 checkout 挂载。在你
 
 ## 看记录
 
-- 直接打开 `~/.dsh-tuning-recorder/records.jsonl`；
+- 直接打开 `~/.dsh-local-llm-monitor/records.jsonl`；
 - 或把文件发给 Muse，按配置指纹分组对比（改参前 vs 改参后）。
 
 ## 说明
@@ -68,14 +68,14 @@ DSH 目前是开发者预览版，插件从官方仓库 checkout 挂载。在你
 ## 安装
 
 ```sh
-dsh plugin --profile web add github:JensonJoePiova/dsh-tuning-recorder
+dsh plugin --profile web add github:JensonJoePiova/dsh-local-llm-monitor
 ```
 
 ## 权限与隐私
 
 - 读取 Llama 应用每模型覆盖配置（`~/.llama/models.user.ini` 等）计算指纹，不记录原文；
 - 调用 `nvidia-smi` 采样显存；
-- 记录写入本机 `~/.dsh-tuning-recorder/records.jsonl`，不上传任何数据；
+- 记录写入本机 `~/.dsh-local-llm-monitor/records.jsonl`，不上传任何数据；
 - 不注册工具，零 token 开销；只观察请求，不改变请求行为。
 
 ## 兼容性
